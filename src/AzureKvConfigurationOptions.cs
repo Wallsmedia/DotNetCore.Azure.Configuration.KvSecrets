@@ -6,17 +6,19 @@ using System.Collections.Generic;
 namespace AspNetCore.Azure.Configuration.KvSecrets;
 
 /// <summary>
-/// Delegate for encoding Azure Key Vault secret names.
+/// Converts an Azure Key Vault secret name into a configuration key.
 /// </summary>
+/// <param name="secretName">The secret name, including any configuration section prefix.</param>
+/// <returns>The configuration key to store the secret value under.</returns>
 public delegate string KeyVaultSecretNameEncoder(string secretName);
 
 /// <summary>
-/// Options class used by the <see cref="AzureKvConfigurationExtensions"/>.
+/// Options that control how <see cref="AzureKvConfigurationExtensions"/> loads secrets from Azure Key Vault.
 /// </summary>
 public class AzureKvConfigurationOptions
 {
     /// <summary>
-    /// The default prefix used for configuration sections when loading secrets from Azure Key Vault.
+    /// The default value of <see cref="ConfigurationSectionPrefix"/>.
     /// </summary>
     public const string ConfigurationSectionPrefixDefault = "secrets";
 
@@ -28,38 +30,43 @@ public class AzureKvConfigurationOptions
     }
 
     /// <summary>
-    /// Gets or sets Azure KeyVault Uri
+    /// Gets or sets the URI of the Azure Key Vault, for example <c>https://myvault.vault.azure.net/</c>.
     /// </summary>
     public Uri VaultUri { get; set; }
 
     /// <summary>
-    /// Gets or sets the <see cref="TokenCredential"/> to use for client credentials.
+    /// Gets or sets the <see cref="TokenCredential"/> used to authenticate with the Key Vault.
     /// </summary>
     public TokenCredential Credential { get; set; }
 
     /// <summary>
-    /// The secrets that should be pulled from the Key Vault Secrets.
+    /// Gets or sets the names of the secrets to load from the Key Vault.
+    /// If both this list and <see cref="VaultSecretMap"/> are empty, all enabled secrets are loaded.
     /// </summary>
     public List<string> VaultSecrets { get; set; } = new List<string>();
 
     /// <summary>
-    /// The keys that should be pulled from the Key Vault Secrets and map to configuration values.
+    /// Gets or sets the secrets to load from the Key Vault and rename.
+    /// The key is the secret name in the Key Vault; the value is the configuration name to use instead.
     /// </summary>
     public Dictionary<string, string> VaultSecretMap { get; set; } = new Dictionary<string, string>();
 
     /// <summary>
-    /// Name Encoding Delegate for name conversion 
-    /// Default implementation replaces '--' with ':' in the key name.
+    /// Gets or sets the delegate that converts a secret name into a configuration key.
+    /// The default implementation replaces <c>--</c> with the configuration key delimiter (<c>:</c>),
+    /// because Key Vault secret names cannot contain <c>:</c>.
     /// </summary>
     public KeyVaultSecretNameEncoder KeyVaultSecretNameEncoder { get; set; } = KeyVaultSecretNameEncoderDefault;
 
     /// <summary>
-    /// Gets or sets a prefix for configuration section.
+    /// Gets or sets the configuration section prefix prepended to every loaded key.
+    /// The default is <see cref="ConfigurationSectionPrefixDefault"/>; set it to <see langword="null"/> or empty to disable the prefix.
     /// </summary>
     public string ConfigurationSectionPrefix { get; set; } = ConfigurationSectionPrefixDefault;
 
     /// <summary>
-    /// Gets or sets the timespan to wait between attempts at polling the Azure Key Vault for changes. <code>null</code> to disable reloading.
+    /// Gets or sets the interval between polls of the Key Vault for changed secrets.
+    /// <see langword="null"/> (the default) disables reloading.
     /// </summary>
     public TimeSpan? ReloadInterval { get; set; }
 
@@ -67,13 +74,14 @@ public class AzureKvConfigurationOptions
     {
         return secretName.Replace("--", ConfigurationPath.KeyDelimiter);
     }
+
     /// <summary>
-    /// Clients timeout connections - number of repeat times
+    /// Gets or sets how many times a failed initial load is retried before the exception is rethrown. The default is 12.
     /// </summary>
     public int AzureErrorReloadTimes { get; set; } = 12;
 
     /// <summary>
-    /// Clients timeout connections - delay before repeating 
+    /// Gets or sets the delay, in seconds, between retries of a failed initial load. The default is 5.
     /// </summary>
     public int AzureErrorReloadDelay { get; set; } = 5;
 }

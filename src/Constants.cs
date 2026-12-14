@@ -1,7 +1,7 @@
 ﻿namespace AspNetCore.Azure.Configuration.KvSecrets
 {
     /// <summary>
-    /// Provides resource identifiers for various Azure services.
+    /// Provides resource identifiers (token audiences) of Azure services.
     /// </summary>
     public class Constants
     {
@@ -11,7 +11,7 @@
         public const string KeyVaultResourceId = "https://vault.azure.net/";
 
         /// <summary>
-        /// The resource identifier for Azure Active Directory Graph.
+        /// The resource identifier for the Azure Active Directory Graph (now Microsoft Entra ID) API.
         /// </summary>
         public const string GraphResourceId = "https://graph.windows.net/";
 

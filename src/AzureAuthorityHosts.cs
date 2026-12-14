@@ -3,7 +3,7 @@
 namespace AspNetCore.Azure.Configuration.KvSecrets;
 
 /// <summary>
-/// Provides Azure Active Directory authority hosts and related utility methods for different Azure clouds.
+/// Provides the Microsoft Entra ID (Azure Active Directory) authority hosts of the Azure clouds, and related helper methods.
 /// </summary>
 public static class AzureAuthorityHosts
 {
@@ -11,6 +11,7 @@ public static class AzureAuthorityHosts
     private const string AzureChinaHostUrl = "https://login.chinacloudapi.cn/";
     private const string AzureGermanyHostUrl = "https://login.microsoftonline.de/";
     private const string AzureGovernmentHostUrl = "https://login.microsoftonline.us/";
+
     /// <summary>
     /// The host of the Azure Active Directory authority for tenants in the Azure Public Cloud.
     /// </summary>
@@ -22,7 +23,7 @@ public static class AzureAuthorityHosts
     public static Uri AzureChina { get; } = new Uri(AzureChinaHostUrl);
 
     /// <summary>
-    /// The host of the Azure Active Directory authority for tenants in the Azure German Cloud.
+    /// The host of the Azure Active Directory authority for tenants in the Azure Germany Cloud.
     /// </summary>
     public static Uri AzureGermany { get; } = new Uri(AzureGermanyHostUrl);
 

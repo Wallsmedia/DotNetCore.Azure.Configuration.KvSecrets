@@ -3,7 +3,7 @@
 namespace AspNetCore.Azure.Configuration.KvSecrets
 {
     /// <summary>
-    /// Represents Azure Key Vault secrets as an <see cref="IConfigurationSource"/>.
+    /// An <see cref="IConfigurationSource"/> that supplies configuration values from Azure Key Vault secrets.
     /// </summary>
     public class AzureKvConfigurationSource : IConfigurationSource
     {
@@ -12,13 +12,17 @@ namespace AspNetCore.Azure.Configuration.KvSecrets
         /// <summary>
         /// Initializes a new instance of the <see cref="AzureKvConfigurationSource"/> class.
         /// </summary>
-        /// <param name="options">The configuration options for Azure Key Vault.</param>
+        /// <param name="options">The <see cref="AzureKvConfigurationOptions"/> used to connect to and read from the Key Vault.</param>
         public AzureKvConfigurationSource(AzureKvConfigurationOptions options)
         {
             _options = options;
         }
 
-        /// <inheritdoc />
+        /// <summary>
+        /// Builds the <see cref="AzureKvConfigurationProvider"/> for this source.
+        /// </summary>
+        /// <param name="builder">The <see cref="IConfigurationBuilder"/> building the configuration; it is not used.</param>
+        /// <returns>A new <see cref="AzureKvConfigurationProvider"/> configured with this source's options.</returns>
         public IConfigurationProvider Build(IConfigurationBuilder builder)
         {
             return new AzureKvConfigurationProvider(_options);

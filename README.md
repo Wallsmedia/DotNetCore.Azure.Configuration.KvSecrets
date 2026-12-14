@@ -12,7 +12,7 @@ The DotNetCore.Azure.Configuration.KvSecrets based on [Azure.Extensions.AspNetCo
 
 Install the package with [DotNetCore.Azure.Configuration.KvSecrets](https://www.nuget.org/packages/DotNetCore.Azure.Configuration.KvSecrets):
 
-**Version 10.x.x** : **supports only .NET 10.0**
+**Version 11.x.x** : **supports only .NET 11.0**
 
 
 ```Powershell

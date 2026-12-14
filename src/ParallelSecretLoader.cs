@@ -16,24 +16,27 @@ public class ParallelSecretLoader : IDisposable
     private readonly SecretClient _client;
     private readonly SemaphoreSlim _semaphore;
     private readonly List<Task<Response<KeyVaultSecret>>> _tasks;
+    private readonly bool _skipMissingSecrets;
 
     /// <summary>
-    /// Initializes a new instance of the ParallelSecretLoader class using the specified SecretClient for secret retrieval
-    /// operations.
+    /// Initializes a new instance of the <see cref="ParallelSecretLoader"/> class.
     /// </summary>
-    /// <remarks>This constructor configures the loader to use the provided client for all secret operations. The
-    /// degree of parallelism is set according to the ParallelismLevel property, which controls how many secret retrieval
-    /// tasks can run concurrently.</remarks>
-    /// <param name="client">The SecretClient instance used to access and retrieve secrets from Azure Key Vault. Cannot be null.</param>
-    public ParallelSecretLoader(SecretClient client)
+    /// <remarks>At most 32 secrets are requested from the Key Vault concurrently.</remarks>
+    /// <param name="client">The <see cref="SecretClient"/> used to retrieve the secrets.</param>
+    /// <param name="skipMissingSecrets">
+    /// When <c>true</c>, a secret that is not found (HTTP 404), for example deleted after it was listed,
+    /// yields a <c>null</c> response instead of faulting the whole load.
+    /// </param>
+    public ParallelSecretLoader(SecretClient client, bool skipMissingSecrets = false)
     {
         _client = client;
+        _skipMissingSecrets = skipMissingSecrets;
         _semaphore = new SemaphoreSlim(ParallelismLevel, ParallelismLevel);
         _tasks = new List<Task<Response<KeyVaultSecret>>>();
     }
 
     /// <summary>
-    /// Adds a secret name to the list of secrets to be loaded in parallel from Azure Key Vault.
+    /// Starts loading a secret; the request is queued behind the concurrency limit.
     /// </summary>
     /// <param name="secretName">The name of the secret to load.</param>
     public void AddSecretToLoad(string secretName)
@@ -48,6 +51,10 @@ public class ParallelSecretLoader : IDisposable
         {
             return await _client.GetSecretAsync(secretName).ConfigureAwait(false);
         }
+        catch (RequestFailedException ex) when (_skipMissingSecrets && ex.Status == 404)
+        {
+            return null;
+        }
         finally
         {
             _semaphore.Release();
@@ -55,10 +62,11 @@ public class ParallelSecretLoader : IDisposable
     }
 
     /// <summary>
-    /// Waits for all added secrets to be loaded in parallel and returns their responses.
+    /// Waits until all the added secrets are loaded.
     /// </summary>
     /// <returns>
-    /// A task that represents the asynchronous operation. The task result contains an array of <see cref="Response{KeyVaultSecret}"/> objects for each loaded secret.
+    /// A task whose result contains the <see cref="Response{T}"/> of each loaded <see cref="KeyVaultSecret"/>, in the order they were added.
+    /// The task faults if any of the requests fails. Skipped missing secrets (see the constructor) are <c>null</c> entries.
     /// </returns>
     public Task<Response<KeyVaultSecret>[]> WaitForAllSecrets()
     {
@@ -67,7 +75,6 @@ public class ParallelSecretLoader : IDisposable
 
     /// <summary>
     /// Releases the resources used by the <see cref="ParallelSecretLoader"/>.
-    /// Calls <see cref="GC.SuppressFinalize(object)"/> to prevent finalization.
     /// </summary>
     public void Dispose()
     {

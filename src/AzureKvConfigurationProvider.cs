@@ -10,7 +10,9 @@ using System.Threading.Tasks;
 namespace AspNetCore.Azure.Configuration.KvSecrets
 {
     /// <summary>
-    /// An AzureKeyVault based <see cref="ConfigurationProvider"/>.
+    /// An Azure Key Vault secrets <see cref="ConfigurationProvider"/>.
+    /// Loads the configured secrets (or all enabled secrets) in parallel and, when
+    /// <see cref="AzureKvConfigurationOptions.ReloadInterval"/> is set, polls the Key Vault for changes.
     /// </summary>
     public class AzureKvConfigurationProvider : ConfigurationProvider, IDisposable
     {
@@ -29,12 +31,12 @@ namespace AspNetCore.Azure.Configuration.KvSecrets
         private readonly AzureKvConfigurationOptions _options;
 
         /// <summary>
-        /// Creates a new instance of <see cref="AzureKvConfigurationProvider"/>.
+        /// Initializes a new instance of the <see cref="AzureKvConfigurationProvider"/> class that uses an existing <see cref="SecretClient"/>.
         /// </summary>
-        /// <param name="options">The <see cref="AzureKvConfigurationOptions"/> to use for configuration options.</param>
-        /// <param name="secretClient">The client <see cref="SecretClient"/></param>
-    
-        public AzureKvConfigurationProvider(SecretClient secretClient,AzureKvConfigurationOptions options)
+        /// <param name="secretClient">The <see cref="SecretClient"/> used to read secrets from the Key Vault.</param>
+        /// <param name="options">The <see cref="AzureKvConfigurationOptions"/> that control which secrets are loaded and how.</param>
+        /// <exception cref="ArgumentNullException"><paramref name="options"/> or its <see cref="AzureKvConfigurationOptions.KeyVaultSecretNameEncoder"/> is <see langword="null"/>.</exception>
+        public AzureKvConfigurationProvider(SecretClient secretClient, AzureKvConfigurationOptions options)
         {
             Argument.AssertNotNull(options, nameof(options));
             Argument.AssertNotNull(options.KeyVaultSecretNameEncoder, nameof(options.KeyVaultSecretNameEncoder));
@@ -52,9 +54,12 @@ namespace AspNetCore.Azure.Configuration.KvSecrets
         }
 
         /// <summary>
-        /// Creates a new instance of <see cref="AzureKvConfigurationProvider"/>.
+        /// Initializes a new instance of the <see cref="AzureKvConfigurationProvider"/> class.
+        /// A <see cref="SecretClient"/> is created from <see cref="AzureKvConfigurationOptions.VaultUri"/> and <see cref="AzureKvConfigurationOptions.Credential"/>.
         /// </summary>
-        /// <param name="options">The <see cref="AzureKvConfigurationOptions"/> to use for configuration options.</param>
+        /// <param name="options">The <see cref="AzureKvConfigurationOptions"/> that control which secrets are loaded and how.</param>
+        /// <exception cref="ArgumentNullException"><paramref name="options"/>, or its Credential, VaultUri or
+        /// <see cref="AzureKvConfigurationOptions.KeyVaultSecretNameEncoder"/>, is <see langword="null"/>.</exception>
         public AzureKvConfigurationProvider(AzureKvConfigurationOptions options)
         {
             Argument.AssertNotNull(options, nameof(options));
@@ -76,7 +81,9 @@ namespace AspNetCore.Azure.Configuration.KvSecrets
 
         #region IConfigurationProvider
         /// <summary>
-        /// Load secrets into this provider.
+        /// Loads the secrets from the Key Vault into this provider.
+        /// A failed load is retried every <see cref="AzureKvConfigurationOptions.AzureErrorReloadDelay"/> seconds,
+        /// up to <see cref="AzureKvConfigurationOptions.AzureErrorReloadTimes"/> times, before the exception is rethrown.
         /// </summary>
         public override void Load()
         {
@@ -123,8 +130,10 @@ namespace AspNetCore.Azure.Configuration.KvSecrets
         }
 
         /// <summary>
-        /// Waits for the configured reload interval before reloading secrets.
+        /// Waits for <see cref="AzureKvConfigurationOptions.ReloadInterval"/> to elapse before the next reload.
+        /// It is called only when a reload interval is configured, and it ends early when the provider is disposed.
         /// </summary>
+        /// <returns>A task that completes when the next reload is due.</returns>
         protected virtual Task WaitForReload()
         {
             // WaitForReload is only called when the _reloadInterval has a value.
@@ -133,9 +142,76 @@ namespace AspNetCore.Azure.Configuration.KvSecrets
 
         private async Task LoadAsync()
         {
-            using var secretLoader = new ParallelSecretLoader(_client);
+            using var secretLoader = new ParallelSecretLoader(_client, skipMissingSecrets: true);
             var newLoadedSecrets = new Dictionary<string, LoadedSecret>();
-            var oldLoadedSecrets = Interlocked.Exchange(ref _loadedSecrets, null);
+            var previousLoadedSecrets = Volatile.Read(ref _loadedSecrets);
+            // Work on a copy so a failed load leaves the previously loaded secrets intact.
+            var oldLoadedSecrets = previousLoadedSecrets != null
+                ? new Dictionary<string, LoadedSecret>(previousLoadedSecrets)
+                : null;
+
+            try
+            {
+                await QueueSecretsToLoadAsync(secretLoader, newLoadedSecrets, oldLoadedSecrets).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Let the already started requests finish before the loader is disposed, and observe their exceptions.
+                try
+                {
+                    await secretLoader.WaitForAllSecrets().ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Ignore, the original exception is rethrown.
+                }
+                throw;
+            }
+
+            // Secrets deleted between listing and reading come back as null and are skipped.
+            var loadedSecrets = (await secretLoader.WaitForAllSecrets().ConfigureAwait(false))
+                .Where(s => s != null)
+                .ToArray();
+
+            foreach (var secretBundle in loadedSecrets)
+            {
+                string configName = secretBundle.Value.Name;
+
+                if (!_fullLoad)
+                {
+                    if (_uploadAndMapKeys.Keys.Contains(configName))
+                    {
+                        configName = _uploadAndMapKeys[configName];
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(_configurationSectionPrefix))
+                {
+                    configName = _configurationSectionPrefix + ConfigurationPath.KeyDelimiter + configName;
+                }
+
+                newLoadedSecrets[secretBundle.Value.Name] = new LoadedSecret(_keyVaultSecretNameEncoder(configName),
+                    secretBundle.Value.Value, secretBundle.Value.Properties.UpdatedOn);
+            }
+
+            _loadedSecrets = newLoadedSecrets;
+
+            // Reload is needed if we are loading secrets that were not loaded before or
+            // secret that was loaded previously is not available anymore
+            if (loadedSecrets.Any() || oldLoadedSecrets?.Any() == true)
+            {
+                SetData(_loadedSecrets, fireToken: previousLoadedSecrets != null);
+            }
+
+            // schedule a polling task only if none exists and a valid delay is specified
+            if (_pollingTask == null && _reloadInterval != null)
+            {
+                _pollingTask = PollForSecretChangesAsync();
+            }
+        }
+
+        private async Task QueueSecretsToLoadAsync(ParallelSecretLoader secretLoader, Dictionary<string, LoadedSecret> newLoadedSecrets, Dictionary<string, LoadedSecret> oldLoadedSecrets)
+        {
             if (_fullLoad)
             {
                 AsyncPageable<SecretProperties> secretPages = _client.GetPropertiesOfSecretsAsync();
@@ -153,7 +229,7 @@ namespace AspNetCore.Azure.Configuration.KvSecrets
                 foreach (var key in _uploadKeyList)
                 {
                     AsyncPageable<SecretProperties> secretProperties = _client.GetPropertiesOfSecretVersionsAsync(key);
-                    var secretList = await secretProperties.ToListAsync();
+                    var secretList = await secretProperties.ToListAsync().ConfigureAwait(false);
                     var secret = secretList.OrderByDescending(s => s.UpdatedOn).FirstOrDefault(w => w.Enabled.GetValueOrDefault());
                     if (secret != null)
                     {
@@ -164,51 +240,13 @@ namespace AspNetCore.Azure.Configuration.KvSecrets
                 foreach (var keyValue in _uploadAndMapKeys)
                 {
                     AsyncPageable<SecretProperties> secretProperties = _client.GetPropertiesOfSecretVersionsAsync(keyValue.Key);
-                    var secretList = await secretProperties.ToListAsync();
+                    var secretList = await secretProperties.ToListAsync().ConfigureAwait(false);
                     var secret = secretList.OrderByDescending(s => s.UpdatedOn).FirstOrDefault(w => w.Enabled.GetValueOrDefault());
                     if (secret != null)
                     {
                         VerifySecretToload(secretLoader, newLoadedSecrets, oldLoadedSecrets, secret);
                     }
                 }
-            }
-
-            var loadedSecrets = await secretLoader.WaitForAllSecrets().ConfigureAwait(false);
-
-            foreach (var secretBundle in loadedSecrets)
-            {
-                string configName = secretBundle.Value.Name;
-                
-                if (!_fullLoad)
-                {
-                    if (_uploadAndMapKeys.Keys.Contains(configName))
-                    {
-                        configName = _uploadAndMapKeys[configName];
-                    }
-                }
-
-                if (!string.IsNullOrWhiteSpace(_configurationSectionPrefix))
-                {
-                    configName = _configurationSectionPrefix + ConfigurationPath.KeyDelimiter + configName;
-                }
-
-                newLoadedSecrets.Add(secretBundle.Value.Name, new LoadedSecret(_keyVaultSecretNameEncoder(configName),
-                    secretBundle.Value.Value, secretBundle.Value.Properties.UpdatedOn));
-            }
-
-            _loadedSecrets = newLoadedSecrets;
-
-            // Reload is needed if we are loading secrets that were not loaded before or
-            // secret that was loaded previously is not available anymore
-            if (loadedSecrets.Any() || oldLoadedSecrets?.Any() == true)
-            {
-                SetData(_loadedSecrets, fireToken: oldLoadedSecrets != null);
-            }
-
-            // schedule a polling task only if none exists and a valid delay is specified
-            if (_pollingTask == null && _reloadInterval != null)
-            {
-                _pollingTask = PollForSecretChangesAsync();
             }
         }
 
@@ -243,7 +281,9 @@ namespace AspNetCore.Azure.Configuration.KvSecrets
             }
         }
 
-        /// <inheritdoc/>
+        /// <summary>
+        /// Stops the background polling for secret changes and releases the provider's resources.
+        /// </summary>
         public void Dispose()
         {
             _cancellationToken.Cancel();
